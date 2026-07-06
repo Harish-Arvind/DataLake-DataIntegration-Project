@@ -1,0 +1,28 @@
+# Core dependencies shared by the API, Airflow DAGs, and scripts.
+# Versions for packages that Airflow also depends on (boto3, httpx, numpy,
+# orjson, pandas, psycopg2-binary, pyarrow, pydantic, python-dateutil,
+# redis, tenacity, tzdata) are pinned to match the apache/airflow:2.9.3
+# constraints file so both images can install from one requirements set
+# without a dependency resolution conflict.
+pydantic==2.8.2
+pydantic-settings==2.6.1
+boto3==1.34.131
+psycopg2-binary==2.9.9
+pandas==2.1.4
+pyarrow==16.1.0
+pandera==0.20.4
+redis==5.0.7
+httpx==0.27.0
+tenacity==8.5.0
+orjson==3.10.6
+python-dateutil==2.9.0.post0
+tzdata==2024.1
+scikit-learn==1.5.2
+joblib==1.4.2
+numpy==1.26.4
+# Transitively pulled in by apache-airflow; pinned here too so models
+# trained inside the Airflow image (dag_train_models) can be unpickled from
+# the API image as well — some sklearn internals get pickled through
+# whichever pickle reducers happen to be registered in the training
+# process, and dill's are a superset of the stdlib's.
+dill==0.3.1.1

@@ -1,0 +1,16 @@
+-r ../requirements-lake.txt
+fastapi==0.115.0
+uvicorn[standard]==0.31.0
+
+# Used by scripts/benchmark.py to render docs/assets/benchmark_chart.png
+matplotlib==3.9.2
+
+# Test tooling (kept here so the api image can run `make test` directly)
+pytest==8.3.3
+pytest-mock==3.14.0
+moto[s3]==5.0.14
+fakeredis==2.25.1
+
+# Lint (make lint / make fmt, and .github/workflows/ci.yml)
+ruff==0.7.1
+black==24.10.0
