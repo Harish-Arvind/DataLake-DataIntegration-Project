@@ -35,6 +35,7 @@ from sklearn.metrics import mean_absolute_error, mean_squared_error
 
 from lake.clients import postgres
 from lake.clients.minio_client import MinioClient
+from lake.common.errors import NotFoundError
 from lake.common.logging import get_logger
 from lake.config import settings
 from lake.ml import registry
@@ -48,6 +49,14 @@ _TEST_FRACTION = 0.2
 _SYNTHETIC_SEED = 42
 _SYNTHETIC_DAYS = 14
 _SYNTHETIC_STATION_COUNT = 40
+
+# Auto-retrain thresholds (see should_retrain_on_real_history). Deliberately
+# stricter than _MIN_ROWS_FOR_CURATED/_MIN_STATIONS_FOR_CURATED: a triggered
+# "auto" retrain should be near-certain to land on curated data, otherwise it
+# would fall back to synthetic again and re-trigger on every hourly check.
+_RETRAIN_MIN_STATIONS = 10
+_RETRAIN_MIN_OBS_PER_STATION = 40  # ~6.5 h of history at the 10-minute cadence
+_RETRAIN_MIN_SPAN_HOURS = 6
 
 
 def _load_curated_availability() -> pd.DataFrame:
@@ -169,6 +178,52 @@ def load_training_dataset(source: str, horizon_minutes: int) -> tuple[pd.DataFra
         _generate_synthetic_history(capacities), horizon_minutes
     )
     return synthetic_dataset, "synthetic_seed"
+
+
+def real_history_is_sufficient() -> bool:
+    """Cheap SQL heuristic for "has enough real history accumulated to train
+    on curated data?" — counts stations whose availability history is both
+    deep (>= _RETRAIN_MIN_OBS_PER_STATION readings) and long (spanning
+    >= _RETRAIN_MIN_SPAN_HOURS), without pulling the whole table into memory
+    the way full feature engineering would. Used by the hourly auto-retrain
+    check in dag_staging_to_curated."""
+    rows = postgres.fetch_all(
+        """
+        SELECT COUNT(*) AS qualified_stations FROM (
+            SELECT station_id
+            FROM station_availability
+            GROUP BY station_id
+            HAVING COUNT(*) >= %s
+               AND MAX(observed_at) - MIN(observed_at) >= (%s * interval '1 hour')
+        ) deep_enough
+        """,
+        (_RETRAIN_MIN_OBS_PER_STATION, _RETRAIN_MIN_SPAN_HOURS),
+    )
+    return bool(rows) and rows[0]["qualified_stations"] >= _RETRAIN_MIN_STATIONS
+
+
+def should_retrain_on_real_history(minio: MinioClient) -> tuple[bool, str]:
+    """Decides whether an automatic retrain on real data is warranted right
+    now. Returns (should_retrain, human_readable_reason).
+
+    Retraining is warranted exactly when the currently promoted forecast
+    model was trained on the synthetic seed (i.e. it exists only because no
+    real history was available at first-train time) AND enough real curated
+    history has since accumulated to replace it.
+    """
+    try:
+        metrics = registry.get_latest_metrics(minio, settings.ml_model_name_forecast)
+    except NotFoundError:
+        return False, "no model trained yet — dag_train_models' own schedule handles first training"
+    if metrics.get("training_source") != "synthetic_seed":
+        return False, "current champion is already trained on real curated history"
+    if not real_history_is_sufficient():
+        return False, (
+            f"champion is synthetic-trained but real history is still too shallow "
+            f"(need >={_RETRAIN_MIN_STATIONS} stations with >={_RETRAIN_MIN_OBS_PER_STATION} "
+            f"readings spanning >={_RETRAIN_MIN_SPAN_HOURS}h)"
+        )
+    return True, "champion is synthetic-trained and enough real history has now accumulated"
 
 
 def _time_based_split(df: pd.DataFrame, test_fraction: float) -> tuple[pd.DataFrame, pd.DataFrame]:

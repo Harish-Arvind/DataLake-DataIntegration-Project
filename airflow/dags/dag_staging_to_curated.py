@@ -11,6 +11,13 @@ partitions to load) *and* runs hourly as a safety net: with no conf, it
 reprocesses today's (Europe/Paris) partition for both datasets in case a
 triggered run was missed.
 
+The hourly (non-triggered) runs also do the lake's housekeeping:
+- `apply_retention` purges old `anomalies` rows and expired
+  `staging/_rejects/` objects (retention windows are settings-driven).
+- `maybe_trigger_retrain` triggers `dag_train_models` as soon as enough
+  real history has accumulated to replace a synthetic-seed-trained model —
+  instead of waiting for the weekly training schedule.
+
 Uses Airflow's dynamic task mapping (`.expand`) to upsert each target
 dataset (there are one or two per run) as its own mapped task instance,
 visible individually in the Airflow UI.
@@ -24,6 +31,7 @@ from datetime import UTC, date, datetime, timedelta
 import pandas as pd
 
 from airflow.decorators import dag, task
+from airflow.exceptions import AirflowSkipException
 from airflow.operators.python import get_current_context
 
 DEFAULT_ARGS = {
@@ -121,9 +129,59 @@ def dag_staging_to_curated():
         except NotFoundError as exc:
             logger.warning("No trained model available yet — skipping inference: %s", exc)
 
+    @task
+    def apply_retention() -> dict:
+        """Housekeeping (hourly scheduled runs only — skipped on per-batch
+        triggered runs): purges anomalies older than ANOMALIES_RETENTION_DAYS
+        and `staging/_rejects/` objects older than REJECTS_RETENTION_DAYS.
+        Either purge can be disabled by setting its retention to 0."""
+        ctx = get_current_context()
+        if ctx["dag_run"].conf:
+            raise AirflowSkipException("triggered per-batch run — retention runs hourly only")
+
+        from lake.clients.minio_client import get_minio_client
+        from lake.config import settings
+        from lake.maintenance.retention import purge_old_anomalies, purge_old_rejects
+
+        anomalies_purged = purge_old_anomalies(settings.anomalies_retention_days)
+        rejects_purged = purge_old_rejects(
+            get_minio_client(), settings.minio_bucket_staging, settings.rejects_retention_days
+        )
+        return {"anomalies_purged": anomalies_purged, "reject_objects_purged": rejects_purged}
+
+    @task(trigger_rule="none_failed_min_one_success")
+    def maybe_trigger_retrain(upsert_results: list[dict]) -> str:
+        """Hourly scheduled runs only: if the currently promoted forecast
+        model was trained on the synthetic seed and enough real history has
+        now accumulated (see lake.ml.train.should_retrain_on_real_history),
+        trigger dag_train_models immediately instead of waiting up to a week
+        for its own schedule. Runs after the upserts so the freshly-landed
+        rows count toward the history threshold."""
+        ctx = get_current_context()
+        if ctx["dag_run"].conf:
+            raise AirflowSkipException("triggered per-batch run — retrain check runs hourly only")
+
+        from lake.clients.minio_client import get_minio_client
+        from lake.common.logging import get_logger
+        from lake.ml.train import should_retrain_on_real_history
+
+        logger = get_logger("dag_staging_to_curated.maybe_trigger_retrain")
+        should_retrain, reason = should_retrain_on_real_history(get_minio_client())
+        if not should_retrain:
+            logger.info("No auto-retrain: %s", reason)
+            return f"not triggered: {reason}"
+
+        from airflow.api.common.trigger_dag import trigger_dag
+
+        logger.info("Auto-retrain: %s — triggering dag_train_models", reason)
+        trigger_dag(dag_id="dag_train_models", conf={"source": "auto"}, replace_microseconds=False)
+        return f"triggered: {reason}"
+
     targets = resolve_targets()
     results = upsert_curated.expand(target=targets)
     run_inference.expand(upsert_result=results)
+    apply_retention()
+    maybe_trigger_retrain(results)
 
 
 dag_staging_to_curated()

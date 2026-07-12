@@ -17,6 +17,21 @@ STATION_ROW = {
 }
 
 
+@pytest.fixture(autouse=True)
+def mock_ml_inference(monkeypatch):
+    """Prevent ingest tests from trying to load ML models from MinIO (which
+    doesn't exist in CI).  Both pipeline variants degrade gracefully when no
+    model is available, so returning 0 predictions is the honest behaviour."""
+    monkeypatch.setattr(
+        "api.pipeline.ingest_baseline.run_inference_for_latest",
+        lambda **kw: {"predictions_written": 0, "anomalies_written": 0},
+    )
+    monkeypatch.setattr(
+        "api.pipeline.ingest_fast._get_cached_models",
+        lambda: None,
+    )
+
+
 class _FakeCursor:
     def __init__(self, station_rows):
         self._station_rows = station_rows

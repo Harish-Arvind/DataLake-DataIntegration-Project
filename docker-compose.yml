@@ -28,17 +28,22 @@ x-airflow-common: &airflow-common
     POSTGRES_DB_CURATED: ${POSTGRES_DB_CURATED:-lake_curated}
     REDIS_HOST: redis
     REDIS_PORT: 6379
-    VELIB_GBFS_DISCOVERY_URL: ${VELIB_GBFS_DISCOVERY_URL}
-    VELIB_STATION_INFORMATION_URL: ${VELIB_STATION_INFORMATION_URL}
-    VELIB_STATION_STATUS_URL: ${VELIB_STATION_STATUS_URL}
-    VELIB_FALLBACK_URL: ${VELIB_FALLBACK_URL}
-    COUNTERS_DATASET_EXPORT_URL: ${COUNTERS_DATASET_EXPORT_URL}
+    # Defaults below mirror .env.example so a missing .env yields working URLs
+    # instead of empty strings (an empty env var would override the defaults
+    # baked into src/lake/config.py and break the Vélib' fetch).
+    VELIB_GBFS_DISCOVERY_URL: ${VELIB_GBFS_DISCOVERY_URL:-https://velib-metropole-opendata.smovengo.cloud/opendata/Velib_Metropole/gbfs.json}
+    VELIB_STATION_INFORMATION_URL: ${VELIB_STATION_INFORMATION_URL:-https://velib-metropole-opendata.smovengo.cloud/opendata/Velib_Metropole/station_information.json}
+    VELIB_STATION_STATUS_URL: ${VELIB_STATION_STATUS_URL:-https://velib-metropole-opendata.smovengo.cloud/opendata/Velib_Metropole/station_status.json}
+    VELIB_FALLBACK_URL: ${VELIB_FALLBACK_URL:-https://opendata.paris.fr/api/explore/v2.1/catalog/datasets/velib-disponibilite-en-temps-reel/records}
+    COUNTERS_DATASET_EXPORT_URL: ${COUNTERS_DATASET_EXPORT_URL:-https://opendata.paris.fr/api/explore/v2.1/catalog/datasets/comptage-velo-donnees-compteurs/exports/csv}
     COUNTERS_SAMPLE_CSV_PATH: /opt/airflow/data/sample/comptage_velo_sample.csv
     VELIB_INGEST_SCHEDULE_MINUTES: ${VELIB_INGEST_SCHEDULE_MINUTES:-10}
     ML_FORECAST_HORIZON_MINUTES: ${ML_FORECAST_HORIZON_MINUTES:-60}
     ML_MODEL_NAME_FORECAST: ${ML_MODEL_NAME_FORECAST:-saturation_forecast}
     ML_MODEL_NAME_ANOMALY: ${ML_MODEL_NAME_ANOMALY:-anomaly_isolation_forest}
     ML_TRAINING_SOURCE: ${ML_TRAINING_SOURCE:-auto}
+    ANOMALIES_RETENTION_DAYS: ${ANOMALIES_RETENTION_DAYS:-30}
+    REJECTS_RETENTION_DAYS: ${REJECTS_RETENTION_DAYS:-14}
   volumes:
     - ./airflow/dags:/opt/airflow/dags
     - airflow-logs:/opt/airflow/logs

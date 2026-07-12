@@ -82,6 +82,33 @@ Chaque étape est conçue pour être rejouée sans dupliquer :
   `src/lake/transform/curated_upsert.py` et
   `src/lake/ml/predict.py::_UPSERT_PREDICTIONS`).
 
+## Rétention & cycle de vie
+
+Deux zones du lake grossissent sans borne si on ne fait rien : la table
+`anomalies` (log en append-only alimenté par chaque run d'inférence) et le
+préfixe `staging/_rejects/` (un objet Parquet par batch contenant des
+lignes rejetées, conservé pour inspection). Les runs horaires planifiés de
+`dag_staging_to_curated` (pas les runs déclenchés par batch) appliquent une
+purge configurée par variables d'environnement :
+
+- `ANOMALIES_RETENTION_DAYS` (défaut 30) — supprime les anomalies dont
+  `observed_at` est plus vieux que la fenêtre.
+- `REJECTS_RETENTION_DAYS` (défaut 14) — supprime les objets `_rejects/`
+  plus vieux que la fenêtre (par `last_modified`).
+
+Mettre l'une ou l'autre à `0` désactive la purge correspondante.
+Implémentation : `src/lake/maintenance/retention.py`.
+
+Ces mêmes runs horaires vérifient aussi s'il faut ré-entraîner : si le
+modèle promu courant a été entraîné sur le jeu synthétique
+(`training_source: "synthetic_seed"`) et qu'assez d'historique réel s'est
+accumulé (≥10 stations avec ≥40 relevés couvrant ≥6 h — seuil
+volontairement plus strict que celui de l'entraînement, pour qu'un
+ré-entraînement déclenché atterrisse quasi sûrement sur des données
+réelles), `dag_train_models` est déclenché immédiatement au lieu
+d'attendre son schedule hebdomadaire. Implémentation :
+`src/lake/ml/train.py::should_retrain_on_real_history`.
+
 ## XCom (Airflow)
 
 `dag_ingest_velib_realtime` illustre l'usage d'XCom demandé par la

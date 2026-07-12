@@ -88,6 +88,10 @@ class Settings(BaseSettings):
     ml_model_name_anomaly: str = "anomaly_isolation_forest"
     ml_training_source: str = "auto"
 
+    # Retention (housekeeping) — 0 or negative disables the purge
+    anomalies_retention_days: int = 30
+    rejects_retention_days: int = 14
+
     @property
     def postgres_curated_dsn(self) -> str:
         return (

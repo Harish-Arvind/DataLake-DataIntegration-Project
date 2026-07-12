@@ -152,6 +152,34 @@ class MinioClient:
             for obj in page.get("Contents", []):
                 yield obj["Key"]
 
+    def iter_objects(self, bucket: str, prefix: str = "") -> Iterator[ObjectSummary]:
+        """Like `iter_object_keys` but yields full ObjectSummary entries
+        (key, size, last_modified) — used by retention purging, which needs
+        object age, without the client-side sort/limit of `list_objects`."""
+        paginator = self._client.get_paginator("list_objects_v2")
+        for page in paginator.paginate(Bucket=bucket, Prefix=prefix):
+            for obj in page.get("Contents", []):
+                yield ObjectSummary(
+                    key=obj["Key"], size=obj["Size"], last_modified=obj["LastModified"]
+                )
+
+    def delete_objects(self, bucket: str, keys: list[str]) -> int:
+        """Deletes the given keys, chunked to the S3 API's 1000-keys-per-call
+        cap. Returns the number of keys submitted for deletion."""
+        deleted = 0
+        try:
+            for start in range(0, len(keys), 1000):
+                chunk = keys[start : start + 1000]
+                self._client.delete_objects(
+                    Bucket=bucket,
+                    Delete={"Objects": [{"Key": key} for key in chunk], "Quiet": True},
+                )
+                deleted += len(chunk)
+        except (ClientError, EndpointConnectionError) as exc:
+            logger.error("Failed to delete %d objects from s3://%s: %s", len(keys), bucket, exc)
+            raise StorageError(f"Could not delete objects from bucket '{bucket}'") from exc
+        return deleted
+
 
 def get_minio_client() -> MinioClient:
     return MinioClient()

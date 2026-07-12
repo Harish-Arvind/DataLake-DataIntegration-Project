@@ -123,14 +123,25 @@ Justification détaillée de chaque choix (avec alternatives écartées) :
 ### Étapes (testées de bout en bout sur une machine propre)
 
 ```bash
-git clone <url-du-depot> paris-cycling-lake
+git clone https://github.com/Harish-Arvind/DataLake-DataIntegration-Project.git paris-cycling-lake
 cd paris-cycling-lake
 
 cp .env.example .env        # aucun secret à éditer, les valeurs par défaut fonctionnent
+```
 
+#### Sous Linux/macOS (avec Make) :
+```bash
 make up                     # docker compose up -d --build (~1 min la première fois)
 make init                   # attend que tout soit sain, vérifie les buckets/DB
 make demo                   # charge l'échantillon + déclenche un cycle complet (~20-30s)
+```
+
+#### Sous Windows (ou sans Make) :
+Si la commande `make` n'est pas reconnue, exécutez directement :
+```powershell
+docker compose up -d --build
+docker compose exec -T api python scripts/wait_for_healthy.py
+docker compose exec -T api python scripts/seed_demo.py
 ```
 
 **État attendu après chaque étape :**
@@ -360,7 +371,7 @@ tâches idempotentes :
 | `dag_ingest_velib_realtime` | toutes les 10 min | Interroge le flux Vélib' (primaire + fallback automatique), écrit les snapshots bruts, déclenche `dag_raw_to_staging` |
 | `dag_bootstrap_historical` | manuel | Charge le CSV des compteurs (échantillon par défaut) dans la zone raw |
 | `dag_raw_to_staging` | déclenché (ou manuel avec un paramètre `date`) | Valide, déduplique, écrit le Parquet, quarantaine les rejets |
-| `dag_staging_to_curated` | déclenché + filet de sécurité horaire | Upsert vers PostgreSQL, lance l'inférence ML |
+| `dag_staging_to_curated` | déclenché + filet de sécurité horaire | Upsert vers PostgreSQL, lance l'inférence ML ; les runs horaires appliquent aussi la rétention (purge `anomalies` + `_rejects`) et déclenchent un ré-entraînement dès qu'assez d'historique réel est accumulé |
 | `dag_train_models` | hebdomadaire + manuel | Entraîne et promeut (ou non) les modèles ML |
 
 **Usage d'XCom** (demandé explicitement par la consigne) :
@@ -430,24 +441,34 @@ tests unitaires/API à chaque push.
   automatiquement sur un jeu de données synthétique **explicitement
   étiqueté** (`training_source: "synthetic_seed"`) pour pouvoir démontrer
   le pipeline ML de bout en bout — jamais présenté comme une donnée réelle.
+  Dès qu'assez d'historique réel s'est accumulé (~6-7h d'ingestion
+  planifiée), le filet horaire de `dag_staging_to_curated` déclenche
+  automatiquement un ré-entraînement sur données réelles (voir
+  `docs/ARCHITECTURE.md`, section « Rétention & cycle de vie »).
 - **`/stats` met en cache 30s dans Redis** : un `make demo` suivi
   immédiatement d'un `curl /stats` peut renvoyer un instantané légèrement
   périmé si un autre appel a peuplé le cache entre-temps (`cached: true`
   dans la réponse l'indique).
-- **`anomalies` est une table de log, non bornée** : chaque run d'inférence
-  peut ajouter des lignes sans limite de rétention — acceptable à l'échelle
-  de ce projet, à revoir pour une mise en production réelle (purge/rotation).
 - **Le dataset de compteurs complet n'est pas commité** (seul un échantillon
   de ~8000 lignes réelles l'est, pour que le projet reste testable hors
   ligne) — `scripts/download_historical.py` permet de récupérer davantage
   de données.
 
+### Améliorations implémentées depuis la v1
+
+- **Ré-entraînement automatique sur seuil d'historique réel** : le filet
+  horaire de `dag_staging_to_curated` déclenche `dag_train_models` dès que
+  le modèle promu est synthétique et qu'assez d'historique réel existe
+  (`src/lake/ml/train.py::should_retrain_on_real_history`) — plus besoin
+  d'attendre le schedule hebdomadaire.
+- **Purge/rétention** sur la table `anomalies`
+  (`ANOMALIES_RETENTION_DAYS`, défaut 30 j) et sur la zone de quarantaine
+  `staging/_rejects/` (`REJECTS_RETENTION_DAYS`, défaut 14 j) —
+  `src/lake/maintenance/retention.py`, appliquée par les runs horaires de
+  `dag_staging_to_curated` ; `0` désactive la purge.
+
 ### Pistes d'amélioration
 
-- Étendre `dag_train_models` pour ré-entraîner automatiquement dès qu'un
-  seuil d'historique réel est atteint, plutôt que sur un schedule fixe.
-- Ajouter une purge/rétention sur `anomalies` et sur les partitions Parquet
-  de la zone `_rejects`.
 - Exposer un endpoint de suppression/purge RGPD-like si le projet devait
   traiter des données personnelles (non applicable ici : toutes les
   sources sont des données publiques open data).
